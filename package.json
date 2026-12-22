@@ -1,0 +1,23 @@
+{
+  "name": "opencode-tui-driver",
+  "version": "0.1.0",
+  "description": "OpenCode V2 plugin to drive any terminal UI under a PTY: type, read the rendered screen as text, wait, resize, and screenshot to PNG",
+  "license": "MIT",
+  "type": "module",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./server": "./src/index.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "@opencode/plugin": "latest",
+    "@xterm/headless": "^6.0.0",
+    "node-pty": "^1.0.0"
+  }
+}
