@@ -105,6 +105,19 @@ process's environment as-is. If a variable has to be explicitly carried
 over, pass its *name* in `envNames` — values are never accepted as tool
 arguments and must never be put there.
 
+## Built-in skill
+
+The plugin registers a built-in skill, **`tui-driver`**, with the full
+driving workflow: the standard tour recipe (start → wait stable → read →
+type → submit → wait → modal → resize → quit → stop), the wait
+discipline, how to interpret screens vs screenshots, failure handling,
+and the always-stop rule. OpenCode advertises the skill by its
+description, so the model invokes it on TUI tasks — or attach it
+explicitly with `@tui-driver` — instead of re-deriving tool usage from
+the tool descriptions alone (which still carry the one-line rules). No
+extra configuration or files to copy; the skill body ships in
+`src/skill.md` and is registered at plugin setup.
+
 ## Usage rules
 
 - **Wait with `stableMs`, not with your own prompt.** After typing a
