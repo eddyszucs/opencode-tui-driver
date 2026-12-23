@@ -179,7 +179,7 @@ export default Plugin.define({
       editor.add({
         name: "screenshot",
         description:
-          "Screenshot the rendered screen to a PNG via freeze (sequential ANSI rebuilt from the emulated buffer, fed on stdin). Layout/wrapping/truncation are faithful but colours are flattened and no cursor block is drawn — use tui_read for cursor position. Freeze is optional equipment: if it is missing this returns an error saying how to install it (go install github.com/charmbracelet/freeze@latest); text reading works fully without it. Default path is under the OS temp dir (opencode-tui-driver/). Returns { png, bytes }.",
+          "Screenshot the rendered screen to a PNG via freeze (sequential ANSI rebuilt from the emulated buffer, fed on stdin). Layout/wrapping/truncation and colours are faithful, but no cursor block is drawn — use tui_read for cursor position. Freeze is optional equipment: if it is missing this returns an error saying how to install it (go install github.com/charmbracelet/freeze@latest); text reading works fully without it. Default path is under the OS temp dir (opencode-tui-driver/). Returns { png, bytes }.",
         input: {
           type: "object",
           properties: {
