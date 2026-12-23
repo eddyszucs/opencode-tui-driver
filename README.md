@@ -172,10 +172,10 @@ How the image is produced:
   and hangs forever. The freeze child also has a hard 20 s kill timeout,
   so a hung renderer can never wedge the session.
 
-What the PNG is and is not: layout, wrapping and truncation match the
-screen cells, and there is no cursor block. Colours are rendered by freeze
-and come out flattened. For exact text, cursor position or exit status,
-use `tui_read`.
+What the PNG is and is not: colours (truecolor and 256-colour palette),
+layout, wrapping and truncation match the screen cells, and there is no
+cursor block. For exact text, cursor position or exit status, use
+`tui_read`.
 
 ## Plugin options
 
@@ -205,8 +205,8 @@ All options are optional: a plain string entry, or an object entry with no
   child is still terminated asynchronously. Deterministic tree-kill is a
   follow-up.
 - **Screenshots need freeze.** freeze is installed separately; without it
-  only the screenshot tool is unavailable. Screenshot colours are
-  flattened through freeze.
+  only the screenshot tool is unavailable. Screenshots preserve cell
+  colours and layout through freeze.
 - **Local package.** This is a local package/folder; the examples above
   make no assumption about where it is hosted.
 

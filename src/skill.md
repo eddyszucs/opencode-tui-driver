@@ -26,7 +26,7 @@ Use the `tui_*` tools to test, demo, inspect, or screenshot a real terminal UI (
 
 - **`tui_read` is the source of truth for text.** It returns the rendered screen including the cursor position `{x, y}`.
 
-- Screenshots draw no cursor block and colours are flattened through freeze, while layout, wrapping, and truncation stay faithful.
+- Screenshots draw no cursor block, while colours, layout, wrapping, and truncation stay faithful.
 
 - **Always `tui_stop` when done**, even after a Ctrl+C quit or an error. Never leave a started program unattended.
 
@@ -88,7 +88,7 @@ Use the `tui_*` tools to test, demo, inspect, or screenshot a real terminal UI (
 
 - Missing freeze errors only `tui_screenshot` (install: `go install github.com/charmbracelet/freeze@latest`); all text tools keep working.
 
-- Never judge colours or the cursor from the PNG alone — use `tui_read`.
+- Colours and layout survive freeze, but the cursor is never drawn in a PNG — use `tui_read` for its position.
 
 ## Failure handling
 
@@ -98,4 +98,4 @@ Use the `tui_*` tools to test, demo, inspect, or screenshot a real terminal UI (
 
 - In your report, state exactly which screens/states were toured and give evidence from both text and screenshots.
 
-- Also say what was **not** looked at (colours, cursor pixels, other modals).
+- Also say what was **not** looked at (cursor pixels, other modals).
