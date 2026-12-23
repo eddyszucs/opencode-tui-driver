@@ -1,7 +1,8 @@
 import os from "node:os"
 import path from "node:path"
-import { Plugin } from "@opencode/plugin"
+import { Plugin, Skill } from "@opencode/plugin"
 import { PtySession } from "./session.mjs"
+import { loadSkill } from "./skill.mjs"
 
 // Standalone OpenCode V2 plugin: drive any terminal UI under a PTY.
 // The server part owns one PtySession in-process; setup() returns a cleanup
@@ -35,6 +36,21 @@ export default Plugin.define({
         return fail(e)
       }
     }
+
+    // Built-in skill: the full TUI-driving workflow (tour recipe, wait
+    // discipline, cleanup), advertised by description so the model invokes
+    // it on TUI tasks instead of re-deriving tool usage from descriptions.
+    const skill = loadSkill()
+    await ctx.skill.transform((editor) => {
+      editor.add({
+        id: Skill.ID.make(skill.id),
+        name: Skill.Name.make(skill.name),
+        description: skill.description,
+        autoinvoke: true,
+        path: Skill.Info.fields.path.make(skill.path),
+        content: skill.content,
+      })
+    })
 
     await ctx.tool.transform((editor) => {
       editor.namespace({
