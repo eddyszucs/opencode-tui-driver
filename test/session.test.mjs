@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import headless from '@xterm/headless';
-import { KEYS, keyBytes, freezeExe, PtySession } from '../src/session.mjs';
+import { KEYS, keyBytes, freezeExe, sanitizeChildEnv, PtySession } from '../src/session.mjs';
 
 const Terminal = headless.Terminal || headless.default?.Terminal || headless;
 const FIXTURE = fileURLToPath(new URL('./fixture-tui.mjs', import.meta.url));
@@ -60,6 +60,24 @@ test('freezeExe: options, env, fallback', () => {
     if (prev === undefined) delete process.env.FREEZE_EXE; else process.env.FREEZE_EXE = prev;
   }
   assert.equal(typeof freezeExe(), 'string');
+});
+
+test('sanitizeChildEnv: NO_COLOR stripped, dumb/unset TERM upgraded, COLORTERM defaulted', () => {
+  const hostile = { NO_COLOR: '1', TERM: 'dumb', KEEP: 'yes' };
+  const out = sanitizeChildEnv(hostile);
+  assert.equal('NO_COLOR' in out, false);
+  assert.equal(out.TERM, 'xterm-256color');
+  assert.equal(out.COLORTERM, 'truecolor');
+  assert.equal(out.KEEP, 'yes');
+  assert.deepEqual(hostile, { NO_COLOR: '1', TERM: 'dumb', KEEP: 'yes' }, 'source not mutated');
+
+  const unset = sanitizeChildEnv({});
+  assert.equal(unset.TERM, 'xterm-256color');
+  assert.equal(unset.COLORTERM, 'truecolor');
+
+  const explicit = sanitizeChildEnv({ TERM: 'screen-256color', COLORTERM: '24bit' });
+  assert.equal(explicit.TERM, 'screen-256color', 'explicit TERM untouched');
+  assert.equal(explicit.COLORTERM, '24bit', 'explicit COLORTERM untouched');
 });
 
 test('screenText: trims trailing blank lines, reports cursor and size', async () => {

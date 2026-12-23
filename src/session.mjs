@@ -44,6 +44,19 @@ export function freezeExe(options = {}) {
   return 'freeze';
 }
 
+// The emulated terminal is colour-capable ('xterm-256color' below), so the
+// child env must not contradict that: a server env carrying NO_COLOR or
+// TERM=dumb makes TUIs under the PTY pick the Ascii colour profile and emit
+// no colour at all. Strip NO_COLOR, upgrade an unset/dumb TERM, and default
+// COLORTERM to truecolor; leave any explicit TERM/COLORTERM untouched.
+export function sanitizeChildEnv(source = process.env) {
+  const env = { ...source };
+  delete env.NO_COLOR;
+  if (!env.TERM || env.TERM === 'dumb') env.TERM = 'xterm-256color';
+  if (!env.COLORTERM) env.COLORTERM = 'truecolor';
+  return env;
+}
+
 export class PtySession {
   constructor(options = {}) {
     this.freezePath = options.freezePath;
@@ -104,7 +117,7 @@ export class PtySession {
     this.proc = pty.spawn(exe, args || [], {
       name: 'xterm-256color', cols, rows,
       cwd: cwd || process.cwd(),
-      env,
+      env: sanitizeChildEnv(env),
     });
     this.proc.onData((d) => { this.lastDataAt = Date.now(); term.write(d); });
     this.proc.onExit((e) => { this.exited = e; });
