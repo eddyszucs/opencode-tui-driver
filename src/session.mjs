@@ -191,11 +191,20 @@ export class PtySession {
   bufferToAnsi() {
     if (!this.term) throw new Error('no terminal running');
     const buf = this.term.buffer.active;
-    const colorCode = (mode, color, base) => {
-      if (mode === 0) return null; // default
-      if (mode === 1) return `${base};5;${color}`;
-      if (mode === 2) return `${base};2;${(color >> 16) & 255};${(color >> 8) & 255};${color & 255}`;
-      return null;
+    // @xterm/headless v6 returns a bitmask from getFgColorMode()/getBgColorMode()
+    // (default 0, palette 16777216/33554432, RGB 50331648), not 0/1/2; ask the
+    // cell predicates instead so every real colour is not mistaken for default.
+    const colorCode = (isRGB, isPalette, color, base) => {
+      if (!Number.isInteger(color) || color < 0) return null;
+      if (isRGB) {
+        if (color > 0xffffff) return null;
+        return `${base};2;${(color >> 16) & 255};${(color >> 8) & 255};${color & 255}`;
+      }
+      if (isPalette) {
+        if (color > 255) return null;
+        return `${base};5;${color}`;
+      }
+      return null; // isFgDefault()/isBgDefault() or unknown mode
     };
     let out = '';
     for (let y = 0; y < buf.length; y++) {
@@ -213,8 +222,8 @@ export class PtySession {
         if (cell.isItalic()) codes.push('3');
         if (cell.isUnderline()) codes.push('4');
         if (cell.isInverse()) codes.push('7');
-        const fg = colorCode(cell.getFgColorMode(), cell.getFgColor(), 38);
-        const bg = colorCode(cell.getBgColorMode(), cell.getBgColor(), 48);
+        const fg = colorCode(cell.isFgRGB(), cell.isFgPalette(), cell.getFgColor(), 38);
+        const bg = colorCode(cell.isBgRGB(), cell.isBgPalette(), cell.getBgColor(), 48);
         if (fg) codes.push(fg); else codes.push('39');
         if (bg) codes.push(bg); else codes.push('49');
         const attrs = codes.join(';');

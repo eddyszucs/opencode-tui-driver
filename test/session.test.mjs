@@ -1,5 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import headless from '@xterm/headless';
 import { KEYS, keyBytes, freezeExe, PtySession } from '../src/session.mjs';
@@ -96,6 +99,24 @@ test('bufferToAnsi: sequential SGR output, no cursor addressing', async () => {
   assert.ok(ansi.endsWith('\x1b[0m\n'), 'ends each line with reset');
 });
 
+test('bufferToAnsi: truecolor, palette and default colours survive', async () => {
+  const session = new PtySession();
+  const term = makeTerm(40, 4);
+  session.term = term;
+  await writeTerm(
+    term,
+    '\x1b[38;2;53;201;184mhi\x1b[48;5;200mX\x1b[0m plain ' +
+    '\x1b[38;5;196;48;2;10;20;30mY\x1b[0m',
+  );
+  const ansi = session.bufferToAnsi();
+  assert.ok(ansi.includes('38;2;53;201;184'), `missing RGB fg in ${JSON.stringify(ansi)}`);
+  assert.ok(ansi.includes('48;5;200'), `missing palette bg in ${JSON.stringify(ansi)}`);
+  assert.ok(ansi.includes('38;5;196'), `missing palette fg in ${JSON.stringify(ansi)}`);
+  assert.ok(ansi.includes('48;2;10;20;30'), `missing RGB bg in ${JSON.stringify(ansi)}`);
+  assert.ok(ansi.includes('\x1b[39;49m plain'), `plain cells not default 39/49 in ${JSON.stringify(ansi)}`);
+  assert.ok(ansi.includes('hi'), 'keeps text');
+});
+
 test('screenshotTo: missing freeze reports install hint', async () => {
   const session = new PtySession();
   const term = makeTerm(20, 4);
@@ -122,6 +143,32 @@ test('screenshotTo: missing freeze reports install hint', async () => {
   } finally {
     process.env.PATH = savedPath;
     if (savedFreeze === undefined) delete process.env.FREEZE_EXE; else process.env.FREEZE_EXE = savedFreeze;
+  }
+});
+
+test('screenshotTo: end-to-end PNG through freeze, skipped when freeze is absent', async (t) => {
+  const session = new PtySession();
+  const term = makeTerm(20, 2);
+  session.term = term;
+  await writeTerm(term, '\x1b[38;2;53;201;184;48;5;200mX\x1b[0m');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tui-driver-test-'));
+  try {
+    let out;
+    try {
+      out = await session.screenshotTo(path.join(dir, 'shot.png'));
+    } catch (e) {
+      if (/freeze not found/.test(e.message)) {
+        t.skip(`freeze is not installed: ${e.message}`);
+        return;
+      }
+      throw e;
+    }
+    assert.equal(out.png, path.join(dir, 'shot.png'));
+    assert.ok(out.bytes > 0);
+    const head = fs.readFileSync(out.png).subarray(0, 8);
+    assert.deepEqual([...head], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
