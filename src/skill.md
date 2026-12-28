@@ -28,7 +28,7 @@ Use the `tui_*` tools to test, demo, inspect, or screenshot a real terminal UI (
 
 - A `stableMs` wait also resolves when the child exits. Check `alive` / `exitCode` afterwards.
 
-- **`tui_snapshot` is the source of truth for the visible window.** It returns only the viewport (what a human sees right now) including cursor position `{x, y}`, buffer type and terminal modes. `tui_read` without `viewportOnly` includes scrollback history — use it when you need history, not for current state. Its `seq` increments on every rendered change.
+- **`tui_snapshot` is the source of truth for the visible window.** It returns only the viewport (what a human sees right now) including cursor position `{x, y}`, buffer type and terminal modes. `tui_read` without `viewportOnly` includes scrollback history — use it when you need history, not for current state. Its `seq` increments whenever new output has been rendered.
 
 - Screenshots show the viewport with the cursor cell drawn inverse-video; colours, layout, wrapping, and truncation stay faithful (freeze uses its own font/theme, so treat the PNG as near-exact, not pixel-identical to the user's terminal).
 

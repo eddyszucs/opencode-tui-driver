@@ -282,12 +282,26 @@ export default Plugin.define({
           return run(async () => {
             if (action === "start") {
               if (viewer) return { ok: true, url: viewer.url, port: viewer.port, started: false }
-              viewer = createViewerServer(session)
-              const info = await viewer.listen(input.port ?? options.viewerPort ?? 0)
-              return { ok: true, url: info.url, port: info.port, started: true }
+              const requestedPort = input.port ?? options.viewerPort ?? 0
+              if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
+                throw new Error(`port must be an integer 0-65535, got: ${requestedPort}`)
+              }
+              // Assign only after listen succeeds: a failed bind must not
+              // leave a stale non-listening viewer behind.
+              const candidate = createViewerServer(session)
+              try {
+                const info = await candidate.listen(requestedPort)
+                viewer = candidate
+                return { ok: true, url: info.url, port: info.port, started: true }
+              } catch (e) {
+                await candidate.close().catch(() => {})
+                throw e
+              }
             }
             if (action === "stop") {
-              if (viewer) { await viewer.close(); viewer = null }
+              const current = viewer
+              viewer = null
+              if (current) await current.close()
               return { ok: true, stopped: true, running: false }
             }
             if (action === "status") {

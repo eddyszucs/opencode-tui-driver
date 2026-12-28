@@ -1,6 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { createViewerServer } from '../src/viewer.mjs';
+
+function rawStatus(port, path, headers = {}) {
+  return new Promise((resolve, reject) => {
+    http.get({ host: '127.0.0.1', port, path, headers }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode));
+    }).on('error', reject);
+  });
+}
 
 function stubSession(state) {
   return {
@@ -61,14 +71,45 @@ test('viewer: token required, snapshot served, input reaches the session', async
     });
     assert.equal(bad.status, 400);
 
-    // SSE: first event arrives promptly and carries the live text.
+    // Oversized body is rejected with 413 (and the response is deliverable).
+    const big = await fetch(`${base}/api/input?t=${viewer.token}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'x'.repeat(70000) }),
+    });
+    assert.equal(big.status, 413);
+
+    // Rebinding-style Host header is rejected even with a valid token.
+    assert.equal(await rawStatus(port, `/api/snapshot?t=${viewer.token}`, { Host: 'evil.example' }), 403);
+    assert.equal(await rawStatus(port, `/api/snapshot?t=${viewer.token}`, { Origin: 'https://evil.example' }), 403);
+
+    // SSE: first event arrives promptly, and a later state change produces
+    // a second event (guards against the stream freezing after frame one).
     const events = await fetch(`${base}/events?t=${viewer.token}`);
     assert.equal(events.status, 200);
     const reader = events.body.getReader();
-    const first = await reader.read();
-    const chunk = new TextDecoder().decode(first.value);
+    const dec = new TextDecoder();
+    let chunk = dec.decode((await reader.read()).value);
     assert.match(chunk, /^data: /);
     assert.match(chunk, /helloX/);
+    await fetch(`${base}/api/input?t=${viewer.token}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ paste: 'Y' }),
+    });
+    await fetch(`${base}/api/input?t=${viewer.token}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ text: 'Y' }),
+    });
+    const deadline = Date.now() + 3000;
+    while (!chunk.includes('helloXY') && Date.now() < deadline) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      chunk += dec.decode(value);
+    }
+    assert.match(chunk, /helloXY/, 'second SSE frame after state change');
+    assert.equal(state.pasted, 'Y');
     await reader.cancel();
   } finally {
     await viewer.close();

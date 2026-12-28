@@ -48,6 +48,8 @@ test('keyBytes: named keys and modifiers', () => {
   assert.equal(keyBytes('Alt+Down'), '\x1b[1;3B');
   assert.equal(keyBytes('Ctrl+Alt+C'), '\x1b\x03');
   assert.equal(keyBytes('Ctrl+Space'), '\x00');
+  assert.equal(keyBytes('Ctrl+Alt+Space'), '\x1b\x00');
+  assert.equal(keyBytes('Shift+a'), 'A');
   assert.equal(keyBytes('PageDown'), '\x1b[6~');
   assert.equal(keyBytes('Ctrl+NotAKey'), null);
   assert.equal(keyBytes(''), null);
@@ -343,6 +345,11 @@ test('paste: bracketed wrapping only when the app enabled it; mouse SGR encoding
   const r = session.paste('a\x1b[201~b');
   assert.equal(r.bracketed, true);
   assert.equal(written, '\x1b[200~ab\x1b[201~');
+  written = '';
+  // Reconstructed-terminator bypass: fragments join into a terminator after
+  // one removal pass; stripping must run to a fixpoint.
+  session.paste('\x1b[20\x1b[201~1~');
+  assert.equal(written, '\x1b[200~\x1b[201~');
   written = '';
   session.mouse({ x: 2, y: 3, button: 'left', action: 'click' });
   assert.equal(written, '\x1b[<0;3;4M\x1b[<3;3;4m');

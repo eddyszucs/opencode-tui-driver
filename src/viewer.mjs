@@ -48,7 +48,7 @@ const PAGE = `<!doctype html>
     if (!snap) return;
     var cw = cellW(), W = snap.cols * cw, H = snap.rows * LINE_H;
     var dpr = window.devicePixelRatio || 1;
-    if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
     cv.style.width = W + 'px'; cv.style.height = H + 'px';
     var c = cv.getContext('2d');
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -66,7 +66,11 @@ const PAGE = `<!doctype html>
         if (run.attrs & 4) style += 'italic ';
         c.font = style + FONT;
         c.fillStyle = fg;
+        if (run.attrs & 2) c.globalAlpha = 0.55;
         c.fillText(run.text, x, y + 2);
+        c.globalAlpha = 1;
+        if (run.attrs & 8) c.fillRect(x, y + LINE_H - 2, run.w * cw, 1);
+        if (run.attrs & 32) c.fillRect(x, y + LINE_H / 2, run.w * cw, 1);
       }
     }
     if (snap.alive && snap.cursor) {
@@ -87,10 +91,33 @@ const PAGE = `<!doctype html>
     Home: 'Home', End: 'End', PageUp: 'PgUp', PageDown: 'PgDn', ' ': 'Space' };
   for (var f = 1; f <= 12; f++) KEYMAP['F' + f] = 'F' + f;
   wrap.addEventListener('keydown', function (e) {
+    // Ctrl+V paste gesture: read the clipboard ourselves; preventDefault
+    // on a plain Ctrl+V keydown would otherwise suppress the paste event.
+    if (e.ctrlKey && (e.key === 'v' || e.key === 'V')) {
+      e.preventDefault();
+      if (navigator.clipboard && navigator.clipboard.readText) {
+        navigator.clipboard.readText().then(function (t) { if (t) send({ paste: t }); }).catch(function () {});
+      }
+      return;
+    }
     var name = null;
+    if (e.ctrlKey && e.altKey && e.key.length === 1) {
+      // AltGr on many layouts arrives as Ctrl+Alt: the character is text.
+      e.preventDefault(); send({ text: e.key }); return;
+    }
     if (e.ctrlKey && e.key.length === 1) name = 'Ctrl+' + e.key.toUpperCase();
     else if (e.altKey && e.key.length === 1 && !e.metaKey) name = 'Alt+' + e.key;
-    else if (KEYMAP[e.key]) name = KEYMAP[e.key];
+    else if (KEYMAP[e.key]) {
+      name = KEYMAP[e.key];
+      if (e.shiftKey && e.key === 'Tab') name = 'Shift+Tab';
+      else {
+        var pre = '';
+        if (e.ctrlKey) pre += 'Ctrl+';
+        if (e.altKey) pre += 'Alt+';
+        if (e.shiftKey && e.key !== 'Tab' && e.key !== ' ') pre += 'Shift+';
+        name = pre + name;
+      }
+    }
     if (name) { e.preventDefault(); send({ key: name }); return; }
     if (e.key === 'Enter') { e.preventDefault(); send({ key: 'Enter' }); return; }
     if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) { e.preventDefault(); send({ text: e.key }); }
@@ -142,13 +169,16 @@ export function createViewerServer(session, { token = crypto.randomBytes(24).toS
   }
 
   async function handleInput(req, res) {
+    // Consume (discard) an oversized body to the end before answering:
+    // destroying the request mid-stream would abort the 413 response.
     const chunks = [];
-    let size = 0;
+    let size = 0, tooLarge = false;
     for await (const chunk of req) {
       size += chunk.length;
-      if (size > MAX_BODY) { json(res, 413, { ok: false, error: 'body too large' }); return; }
-      chunks.push(chunk);
+      if (size > MAX_BODY) { tooLarge = true; chunks.length = 0; continue; }
+      if (!tooLarge) chunks.push(chunk);
     }
+    if (tooLarge) { json(res, 413, { ok: false, error: 'body too large' }); return; }
     let body;
     try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); }
     catch { json(res, 400, { ok: false, error: 'invalid JSON' }); return; }
@@ -171,21 +201,26 @@ export function createViewerServer(session, { token = crypto.randomBytes(24).toS
       'cache-control': 'no-store',
       connection: 'keep-alive',
     });
-    let lastSeq = null, lastText = null;
-    const send = () => {
-      const p = snapshotPayload();
-      const wave = [p.seq, p.text, p.alive, p.cols, p.rows].join('|');
-      if (wave === lastSeq) return;
-      lastSeq = wave; lastText = p.text;
-      res.write(`data: ${JSON.stringify(p)}\n\n`);
-    };
+    let lastWave = null;
     const iv = setInterval(send, 100);
     const client = { res, iv };
+    function cleanup() { clearInterval(iv); clients.delete(client); }
+    function send() {
+      try {
+        const p = snapshotPayload();
+        const wave = [p.seq, p.text, p.alive, p.cols, p.rows].join('|');
+        if (wave === lastWave) return;
+        lastWave = wave;
+        if (res.writableLength > 1 << 20) { cleanup(); res.end(); return; }
+        res.write(`data: ${JSON.stringify(p)}\n\n`);
+      } catch { cleanup(); try { res.end(); } catch {} }
+    }
     clients.add(client);
     send();
-    const cleanup = () => { clearInterval(iv); clients.delete(client); };
-    req.on('close', cleanup);
+    // res 'close' fires when the socket ends; req 'close' fires as soon as
+    // the (unconsumed) GET request completes and must not be used here.
     res.on('close', cleanup);
+    res.on('error', cleanup);
   }
 
   server = http.createServer((req, res) => {
@@ -206,27 +241,35 @@ export function createViewerServer(session, { token = crypto.randomBytes(24).toS
     }
   });
 
+  let listenPromise = null;
   return {
     token,
     get port() { return port; },
     get url() { return port ? `http://127.0.0.1:${port}/?t=${token}` : null; },
     listen(requestedPort = 0) {
-      return new Promise((resolve, reject) => {
+      listenPromise = new Promise((resolve, reject) => {
         server.once('error', reject);
         server.listen(requestedPort, '127.0.0.1', () => {
           server.removeListener('error', reject);
+          // A post-listen server error must not crash the host process.
+          server.on('error', () => {});
           port = server.address().port;
           resolve({ port, url: `http://127.0.0.1:${port}/?t=${token}` });
         });
       });
+      return listenPromise;
     },
-    close() {
+    async close() {
       for (const c of clients) { clearInterval(c.iv); try { c.res.end(); } catch {} }
       clients.clear();
-      return new Promise((resolve) => {
-        if (!server.listening) return resolve();
-        server.closeAllConnections?.();
+      // If close races a pending listen, wait for it so the bind cannot
+      // land after cleanup resolved.
+      if (listenPromise) { try { await listenPromise; } catch {} listenPromise = null; }
+      port = null;
+      if (!server.listening) return;
+      await new Promise((resolve) => {
         server.close(() => resolve());
+        server.closeAllConnections?.();
       });
     },
   };

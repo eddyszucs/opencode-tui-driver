@@ -50,8 +50,11 @@ export function keyBytes(name) {
   const modParam = 1 + (hasShift ? 1 : 0) + (mods.has('alt') ? 2 : 0) + (hasCtrl ? 4 : 0) + (mods.has('meta') ? 8 : 0);
 
   // Single character: Ctrl applies the control byte, Alt/Meta prefix ESC.
+  // Shift alone is not encoded: the character itself carries it (Shift+a
+  // uppercases, Shift+1 is '!'), which a bare character name cannot express.
   if (keyRaw.length === 1) {
     let ch = keyRaw;
+    if (hasShift && !hasCtrl && !hasAlt && ch >= 'a' && ch <= 'z') ch = ch.toUpperCase();
     if (hasCtrl) {
       const up = ch.toUpperCase();
       if (up >= 'A' && up <= 'Z') ch = String.fromCharCode(up.charCodeAt(0) - 64);
@@ -67,7 +70,7 @@ export function keyBytes(name) {
   if (mods.size === 0) return KEY_LOOKUP.get(key);
   // Shift+Tab is backtab in every xterm dialect.
   if (key === 'tab') return hasShift && mods.size === 1 ? '\x1b[Z' : '\t';
-  if (key === 'space') return hasCtrl ? '\x00' : hasAlt ? '\x1b ' : ' ';
+  if (key === 'space') return (hasAlt ? '\x1b' : '') + (hasCtrl ? '\x00' : ' ');
   if (key === 'enter' || key === 'escape' || key === 'backspace') {
     return KEY_LOOKUP.get(key);
   }
@@ -135,6 +138,7 @@ export class PtySession {
     this.exited = null;
     this.lastDataAt = 0;
     this.seq = 0; // bumped once emitted PTY bytes are rendered into the buffer
+    this.stopping = false; // set by stop() before kill lands (onExit is async)
     this.subscribers = new Set();
   }
 
@@ -150,7 +154,7 @@ export class PtySession {
   }
 
   _running() {
-    return !!this.proc && !this.exited;
+    return !!this.proc && !this.exited && !this.stopping;
   }
 
   _lineRange(viewportOnly = false) {
@@ -254,8 +258,10 @@ export class PtySession {
     if (!Number.isInteger(cols) || cols <= 0 || !Number.isInteger(rows) || rows <= 0) {
       throw new Error('cols and rows must be positive integers');
     }
+    try { this.term?.dispose?.(); } catch {}
     this.term = new Terminal({ cols, rows, allowProposedApi: true, scrollback: 2000 });
     this.exited = null;
+    this.stopping = false;
     this.lastDataAt = 0;
     this.seq = 0;
     // Child inherits the server env. envNames may only name variables to copy
@@ -273,16 +279,25 @@ export class PtySession {
     // The emulator answers terminal queries (DA, cursor position, colours)
     // on its onData. This session is the single owner of those replies:
     // forward them to the child exactly once, regardless of how many
-    // viewers or snapshots exist.
+    // viewers or snapshots exist. Every handler is bound to this proc/term
+    // pair and ignores late events after stop/restart replaced them.
+    const proc = this.proc;
     if (typeof term.onData === 'function') {
-      term.onData((d) => { if (this._running() && this.term === term) this.proc.write(d); });
+      term.onData((d) => {
+        if (this.proc !== proc || this.term !== term || !this._running()) return;
+        try { proc.write(d); } catch {}
+      });
     }
-    this.proc.onData((d) => {
+    proc.onData((d) => {
+      if (this.proc !== proc) return;
       this.lastDataAt = Date.now();
       this._notify(d);
       term.write(d, () => { this.seq++; this._notify(); });
     });
-    this.proc.onExit((e) => { this.exited = e; this.seq++; this._notify(); });
+    proc.onExit((e) => {
+      if (this.proc !== proc) return;
+      this.exited = e; this.stopping = false; this.seq++; this._notify();
+    });
     return { ok: true, pid: this.proc.pid, cols, rows };
   }
 
@@ -313,7 +328,13 @@ export class PtySession {
     if (!this._running()) throw new Error('not running');
     if (typeof text !== 'string') throw new Error('text must be a string');
     const bracketed = !!(this.term?.modes?.bracketedPasteMode);
-    const body = bracketed ? text.replace(/\x1b\[201~/g, '') : text;
+    // Strip to a fixpoint: a single pass can reassemble the terminator
+    // from fragments separated by a removed match.
+    let body = text;
+    if (bracketed) {
+      let prev;
+      do { prev = body; body = body.replace(/\x1b\[201~/g, ''); } while (body !== prev);
+    }
     this.proc.write(bracketed ? `\x1b[200~${body}\x1b[201~` : body);
     return { ok: true, pasted: text.length, bracketed };
   }
@@ -440,7 +461,8 @@ export class PtySession {
         if (cell.isUnderline()) codes.push('4');
         if (cell.isInverse()) codes.push('7');
         // freeze draws no cursor; inverse-video marks the cursor cell instead.
-        if (includeCursor && x === buf.cursorX && r === buf.cursorY) codes.push('7');
+        // cursorY is viewport-relative, so offset it by the range start.
+        if (includeCursor && x === buf.cursorX && y === start + buf.cursorY) codes.push('7');
         const fg = colorCode(cell.isFgRGB(), cell.isFgPalette(), cell.getFgColor(), 38);
         const bg = colorCode(cell.isBgRGB(), cell.isBgPalette(), cell.getBgColor(), 48);
         if (fg) codes.push(fg); else codes.push('39');
@@ -499,7 +521,10 @@ export class PtySession {
 
   stop() {
     if (this.proc && !this.exited) {
-      this.proc.kill();
+      // Mark not-running before kill: onExit is async, and emulator query
+      // replies parsed in between must not be written to the dying PTY.
+      this.stopping = true;
+      try { this.proc.kill(); } catch {}
     } else if (this.proc) {
       // On Windows, node-pty leaves its conout worker thread running when the
       // child exits on its own; terminate it so it cannot keep the host alive.

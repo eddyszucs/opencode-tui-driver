@@ -105,8 +105,8 @@ Notes:
 | `tui_status` | — | Returns `{ ok, running, text, cursor, cols, rows, alive, exitCode }`. Works even when nothing has been started yet. |
 | `tui_stop` | — | Kills the child process. Safe to call when nothing is running. |
 
-`tui_type`, `tui_key` and `tui_resize` return `{ ok: false, error }` when
-no program is running.
+`tui_type`, `tui_paste`, `tui_key`, `tui_mouse` and `tui_resize` return
+`{ ok: false, error }` when no program is running.
 
 ### `tui_start` environment
 
