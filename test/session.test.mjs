@@ -39,8 +39,19 @@ test('keyBytes: named keys and modifiers', () => {
   assert.equal(keyBytes('Ctrl+A'), '\x01');
   assert.equal(keyBytes('Ctrl+D'), '\x04');
   assert.equal(keyBytes('Alt+x'), '\x1bx');
-  assert.equal(keyBytes('alt+X'), '\x1bx');
-  assert.equal(keyBytes('F1'), null);
+  assert.equal(keyBytes('alt+X'), '\x1bX');
+  assert.equal(keyBytes('F1'), '\x1bOP');
+  assert.equal(keyBytes('F12'), '\x1b[24~');
+  assert.equal(keyBytes('Ctrl+Up'), '\x1b[1;5A');
+  assert.equal(keyBytes('Ctrl+Shift+Left'), '\x1b[1;6D');
+  assert.equal(keyBytes('Shift+Tab'), '\x1b[Z');
+  assert.equal(keyBytes('Alt+Down'), '\x1b[1;3B');
+  assert.equal(keyBytes('Ctrl+Alt+C'), '\x1b\x03');
+  assert.equal(keyBytes('Ctrl+Space'), '\x00');
+  assert.equal(keyBytes('Ctrl+Alt+Space'), '\x1b\x00');
+  assert.equal(keyBytes('Shift+a'), 'A');
+  assert.equal(keyBytes('PageDown'), '\x1b[6~');
+  assert.equal(keyBytes('Ctrl+NotAKey'), null);
   assert.equal(keyBytes(''), null);
   assert.equal(keyBytes(null), null);
   assert.equal(keyBytes(undefined), null);
@@ -287,6 +298,67 @@ test('wait: validation and not-running errors', async () => {
   assert.equal(idle.status().running, false);
   assert.deepEqual(idle.stop(), { ok: true, stopped: true });
   assert.deepEqual(idle.dispose(), { ok: true, stopped: true });
+});
+
+test('snapshot: viewport only, scrollback counted, modes reported', async () => {
+  const session = new PtySession();
+  const term = makeTerm(20, 3);
+  session.term = term;
+  await writeTerm(term, '\x1b[?2004hl1\r\nl2\r\nl3\r\nl4\r\nl5');
+  const snap = session.snapshot();
+  assert.equal(snap.ok, true);
+  assert.equal(snap.text, 'l3\nl4\nl5');
+  assert.equal(snap.cols, 20);
+  assert.equal(snap.rows, 3);
+  assert.equal(snap.scrollbackLength, 2);
+  assert.equal(snap.modes.bracketedPaste, true);
+  assert.equal(session.read().text.includes('l1'), true, 'plain read still includes scrollback');
+  assert.equal(session.read({ viewportOnly: true }).text, 'l3\nl4\nl5');
+  const runs = session.cellRuns();
+  assert.equal(runs.lines.length, 3);
+  assert.equal(runs.lines[0][0].text.startsWith('l3'), true);
+});
+
+test('bufferToAnsi: viewportOnly limits lines and cursor drawn inverse', async () => {
+  const session = new PtySession();
+  const term = makeTerm(10, 2);
+  session.term = term;
+  await writeTerm(term, '\x1b[31mAB\r\nold1\r\nold2');
+  const ansi = session.bufferToAnsi({ viewportOnly: true, includeCursor: true });
+  assert.equal(ansi.split('\n').length, 3, 'two viewport lines plus trailing empty');
+  assert.match(ansi, /7;39;49/, 'cursor cell carries inverse SGR');
+  assert.equal(ansi.includes('old2'), true, 'last viewport line kept');
+  assert.equal(ansi.includes('AB'), false, 'scrolled-off first line excluded');
+});
+
+test('paste: bracketed wrapping only when the app enabled it; mouse SGR encoding', async () => {
+  const session = new PtySession();
+  const term = makeTerm(40, 6);
+  session.term = term;
+  let written = '';
+  session.proc = { write: (s) => { written += s; } };
+  session.exited = null;
+  assert.deepEqual(session.paste('plain'), { ok: true, pasted: 5, bracketed: false });
+  assert.equal(written, 'plain');
+  await writeTerm(term, '\x1b[?2004h');
+  written = '';
+  const r = session.paste('a\x1b[201~b');
+  assert.equal(r.bracketed, true);
+  assert.equal(written, '\x1b[200~ab\x1b[201~');
+  written = '';
+  // Reconstructed-terminator bypass: fragments join into a terminator after
+  // one removal pass; stripping must run to a fixpoint.
+  session.paste('\x1b[20\x1b[201~1~');
+  assert.equal(written, '\x1b[200~\x1b[201~');
+  written = '';
+  session.mouse({ x: 2, y: 3, button: 'left', action: 'click' });
+  assert.equal(written, '\x1b[<0;3;4M\x1b[<3;3;4m');
+  written = '';
+  session.mouse({ x: 0, y: 0, action: 'wheel-down' });
+  assert.equal(written, '\x1b[<65;1;1M');
+  assert.throws(() => session.mouse({ x: -1, y: 0 }), /non-negative/);
+  assert.throws(() => session.mouse({ x: 0, y: 0, button: 'side' }), /unknown mouse button/);
+  assert.throws(() => session.mouse({ x: 0, y: 0, action: 'hover' }), /unknown mouse action/);
 });
 
 test('integration: fixture through PtySession + node-pty', async () => {
