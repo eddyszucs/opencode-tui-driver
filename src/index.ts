@@ -2,7 +2,7 @@ import os from "node:os"
 import path from "node:path"
 import { Plugin, Skill } from "@opencode/plugin"
 import { PtySession } from "./session.mjs"
-import { createViewerServer } from "./viewer.mjs"
+import { createViewerLifecycle } from "./viewer.mjs"
 import { loadSkill } from "./skill.mjs"
 
 // Standalone OpenCode V2 plugin: drive any terminal UI under a PTY.
@@ -28,7 +28,7 @@ export default Plugin.define({
       defaultCols: options.defaultCols,
       defaultRows: options.defaultRows,
     })
-    let viewer: ReturnType<typeof createViewerServer> | null = null
+    const viewerLifecycle = createViewerLifecycle(session)
 
     // Wrap a session call: results keep the driver's { ok, ... } shape and
     // failures become { ok: false, error } instead of throwing at the model.
@@ -270,7 +270,8 @@ export default Plugin.define({
         options: { namespace: "tui", codemode: true },
         execute: async (input: any, context: any) => {
           const action = input.action ?? "status"
-          if (action === "start" && !viewer) {
+          const viewerStatus = viewerLifecycle.status()
+          if (action === "start" && !viewerStatus.running && !viewerStatus.pending) {
             await ctx.permission.assert({
               sessionID: context.sessionID,
               agent: context.agent,
@@ -281,31 +282,18 @@ export default Plugin.define({
           }
           return run(async () => {
             if (action === "start") {
-              if (viewer) return { ok: true, url: viewer.url, port: viewer.port, started: false }
-              const requestedPort = input.port ?? options.viewerPort ?? 0
-              if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
-                throw new Error(`port must be an integer 0-65535, got: ${requestedPort}`)
-              }
-              // Assign only after listen succeeds: a failed bind must not
-              // leave a stale non-listening viewer behind.
-              const candidate = createViewerServer(session)
-              try {
-                const info = await candidate.listen(requestedPort)
-                viewer = candidate
-                return { ok: true, url: info.url, port: info.port, started: true }
-              } catch (e) {
-                await candidate.close().catch(() => {})
-                throw e
-              }
+              // Lifecycle serializes starts: concurrent calls share the
+              // single in-flight listen; a failed bind leaves no stale viewer.
+              const info = await viewerLifecycle.start(input.port ?? options.viewerPort ?? 0)
+              return { ok: true, url: info.url, port: info.port, started: info.started }
             }
             if (action === "stop") {
-              const current = viewer
-              viewer = null
-              if (current) await current.close()
+              await viewerLifecycle.stop()
               return { ok: true, stopped: true, running: false }
             }
             if (action === "status") {
-              return { ok: true, running: !!viewer, url: viewer?.url ?? null, port: viewer?.port ?? null }
+              const s = viewerLifecycle.status()
+              return { ok: true, running: s.running, pending: s.pending, url: s.url, port: s.port }
             }
             throw new Error(`unknown viewer action: ${action}`)
           })
@@ -348,7 +336,7 @@ export default Plugin.define({
 
     return () => {
       try {
-        viewer?.close().catch(() => {})
+        viewerLifecycle.stop().catch(() => {})
       } catch {}
       try {
         session.dispose()

@@ -292,7 +292,10 @@ export class PtySession {
       if (this.proc !== proc) return;
       this.lastDataAt = Date.now();
       this._notify(d);
-      term.write(d, () => { this.seq++; this._notify(); });
+      term.write(d, () => {
+        if (this.proc !== proc || this.term !== term) return;
+        this.seq++; this._notify();
+      });
     });
     proc.onExit((e) => {
       if (this.proc !== proc) return;
@@ -444,6 +447,7 @@ export class PtySession {
       }
       return null; // isFgDefault()/isBgDefault() or unknown mode
     };
+    const cursorAbs = viewportOnly ? start + buf.cursorY : (buf.baseY ?? 0) + buf.cursorY;
     let out = '';
     for (let r = 0; r < count; r++) {
       const y = start + r;
@@ -461,8 +465,7 @@ export class PtySession {
         if (cell.isUnderline()) codes.push('4');
         if (cell.isInverse()) codes.push('7');
         // freeze draws no cursor; inverse-video marks the cursor cell instead.
-        // cursorY is viewport-relative, so offset it by the range start.
-        if (includeCursor && x === buf.cursorX && y === start + buf.cursorY) codes.push('7');
+        if (includeCursor && x === buf.cursorX && y === cursorAbs) codes.push('7');
         const fg = colorCode(cell.isFgRGB(), cell.isFgPalette(), cell.getFgColor(), 38);
         const bg = colorCode(cell.isBgRGB(), cell.isBgPalette(), cell.getBgColor(), 48);
         if (fg) codes.push(fg); else codes.push('39');
@@ -524,7 +527,7 @@ export class PtySession {
       // Mark not-running before kill: onExit is async, and emulator query
       // replies parsed in between must not be written to the dying PTY.
       this.stopping = true;
-      try { this.proc.kill(); } catch {}
+      try { this.proc.kill(); } catch { this.stopping = false; }
     } else if (this.proc) {
       // On Windows, node-pty leaves its conout worker thread running when the
       // child exits on its own; terminate it so it cannot keep the host alive.

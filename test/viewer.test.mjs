@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { createViewerServer } from '../src/viewer.mjs';
+import { createViewerServer, createViewerLifecycle } from '../src/viewer.mjs';
 
 function rawStatus(port, path, headers = {}) {
   return new Promise((resolve, reject) => {
@@ -115,4 +115,44 @@ test('viewer: token required, snapshot served, input reaches the session', async
     await viewer.close();
   }
   assert.equal(url.startsWith('http://127.0.0.1:'), true);
+});
+
+test('viewer lifecycle: concurrent starts share one server; stop closes it', async () => {
+  const state = { text: 'life', typed: '', pasted: '', keys: [], seq: 1 };
+  const lifecycle = createViewerLifecycle(stubSession(state));
+  const [a, b] = await Promise.all([lifecycle.start(0), lifecycle.start(0)]);
+  assert.equal(a.url, b.url, 'both callers get the same server');
+  assert.deepEqual([a.started, b.started].sort(), [false, true]);
+  assert.deepEqual(lifecycle.status().running, true);
+  assert.deepEqual(lifecycle.status().pending, false);
+  const again = await lifecycle.start(0);
+  assert.equal(again.started, false);
+  assert.equal(again.url, a.url);
+  await lifecycle.stop();
+  assert.deepEqual(lifecycle.status(), { running: false, pending: false, url: null, port: null });
+});
+
+test('viewer lifecycle: failed bind leaves no stale viewer and next start recovers', async () => {
+  const state = { text: 'x', typed: '', pasted: '', keys: [], seq: 1 };
+  const session = stubSession(state);
+  const occupant = createViewerServer(session);
+  const { port } = await occupant.listen(0);
+  const lifecycle = createViewerLifecycle(session);
+  try {
+    await assert.rejects(() => lifecycle.start(port), (e) => {
+      assert.match(e.message, /EADDRINUSE/);
+      return true;
+    });
+    assert.deepEqual(lifecycle.status(), { running: false, pending: false, url: null, port: null });
+    const info = await lifecycle.start(0);
+    assert.equal(info.started, true);
+    assert.equal(lifecycle.status().running, true);
+  } finally {
+    await lifecycle.stop().catch(() => {});
+    await occupant.close();
+  }
+  // Invalid port is rejected without touching state (fresh lifecycle).
+  const fresh = createViewerLifecycle(session);
+  await assert.rejects(() => fresh.start(70000), /port must be an integer 0-65535/);
+  assert.equal(fresh.status().running, false);
 });

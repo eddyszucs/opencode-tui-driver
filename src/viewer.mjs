@@ -94,8 +94,10 @@ const PAGE = `<!doctype html>
     // Ctrl+V paste gesture: read the clipboard ourselves; preventDefault
     // on a plain Ctrl+V keydown would otherwise suppress the paste event.
     if (e.ctrlKey && (e.key === 'v' || e.key === 'V')) {
-      e.preventDefault();
+      // Without the Clipboard API, leave the default alone so the paste
+      // event can still deliver the text.
       if (navigator.clipboard && navigator.clipboard.readText) {
+        e.preventDefault();
         navigator.clipboard.readText().then(function (t) { if (t) send({ paste: t }); }).catch(function () {});
       }
       return;
@@ -271,6 +273,52 @@ export function createViewerServer(session, { token = crypto.randomBytes(24).toS
         server.close(() => resolve());
         server.closeAllConnections?.();
       });
+    },
+  };
+}
+
+// Serializes viewer start/stop so overlapping calls cannot bind two
+// servers and orphan one past stop/cleanup: concurrent starts share the
+// single in-flight listen, stop waits for a pending start then closes.
+export function createViewerLifecycle(session) {
+  let viewer = null;
+  let pending = null;
+  return {
+    async start(requestedPort = 0) {
+      if (viewer) return { url: viewer.url, port: viewer.port, started: false };
+      if (pending) {
+        const info = await pending;
+        return { ...info, started: false };
+      }
+      if (!Number.isInteger(requestedPort) || requestedPort < 0 || requestedPort > 65535) {
+        throw new Error(`port must be an integer 0-65535, got: ${requestedPort}`);
+      }
+      const candidate = createViewerServer(session);
+      let p;
+      p = candidate.listen(requestedPort)
+        .then((info) => {
+          if (pending === p) viewer = candidate;
+          return { url: info.url, port: info.port, started: true };
+        })
+        .catch(async (e) => {
+          await candidate.close().catch(() => {});
+          throw e;
+        })
+        .finally(() => { if (pending === p) pending = null; });
+      pending = p;
+      return await p;
+    },
+    async stop() {
+      if (pending) { try { await pending; } catch {} }
+      const current = viewer;
+      viewer = null;
+      if (current) await current.close();
+    },
+    status() {
+      return {
+        running: !!viewer, pending: !!pending,
+        url: viewer?.url ?? null, port: viewer?.port ?? null,
+      };
     },
   };
 }
