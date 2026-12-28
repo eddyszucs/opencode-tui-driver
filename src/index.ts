@@ -2,6 +2,7 @@ import os from "node:os"
 import path from "node:path"
 import { Plugin, Skill } from "@opencode/plugin"
 import { PtySession } from "./session.mjs"
+import { createViewerServer } from "./viewer.mjs"
 import { loadSkill } from "./skill.mjs"
 
 // Standalone OpenCode V2 plugin: drive any terminal UI under a PTY.
@@ -20,12 +21,14 @@ export default Plugin.define({
       freezePath?: string
       defaultCols?: number
       defaultRows?: number
+      viewerPort?: number
     }
     const session = new PtySession({
       freezePath: options.freezePath,
       defaultCols: options.defaultCols,
       defaultRows: options.defaultRows,
     })
+    let viewer: ReturnType<typeof createViewerServer> | null = null
 
     // Wrap a session call: results keep the driver's { ok, ... } shape and
     // failures become { ok: false, error } instead of throwing at the model.
@@ -56,7 +59,7 @@ export default Plugin.define({
       editor.namespace({
         name: "tui",
         description:
-          "Drive a real terminal UI under a PTY: start an interactive program, type into it, send keys, read its rendered screen as text, wait for it to settle, screenshot it to PNG, resize it, and stop it. Prefer tui_wait with stableMs (e.g. 2000) as the done-signal after typing a prompt. Do not wait for regex matching text that was in your own typed prompt — it matches the echo instantly. tui_read text is the rendered screen, including cursor position (x, y); screenshots show no cursor block. tui_start launches a real interactive program: always tui_stop it when done, and never leave it running unattended. One TUI session at a time.",
+          "Drive a real terminal UI under a PTY: start an interactive program, type/paste into it, send keys and mouse events, read its rendered screen as text (tui_snapshot = viewport exactly as a human sees it, with cursor and modes), wait for it to settle, screenshot it to PNG, show a live browser window for the human (tui_viewer), resize it, and stop it. Prefer tui_wait with stableMs (e.g. 2000) as the done-signal after typing a prompt. Do not wait for regex matching text that was in your own typed prompt — it matches the echo instantly. tui_start launches a real interactive program: always tui_stop it when done, and never leave it running unattended. One TUI session at a time.",
       })
 
       editor.add({
@@ -122,7 +125,7 @@ export default Plugin.define({
       editor.add({
         name: "key",
         description:
-          "Send special keys: Enter, Escape, Tab, Backspace, Space, Up, Down, Left, Right, Home, End, PgUp, PgDn, Delete, Ctrl+<letter> (e.g. Ctrl+C to quit), Alt+<letter>. Unknown key names are an error naming the key.",
+          "Send special keys: Enter, Escape, Tab, Backspace, Space, Up, Down, Left, Right, Home, End, PgUp, PgDn, Delete, Insert, F1-F12, plus chords Ctrl+<letter> (e.g. Ctrl+C to quit), Alt+<letter>, Shift+Tab, and modified special keys like Ctrl+Up or Ctrl+Shift+Left (xterm modifier encoding). Unknown key names are an error naming the key.",
         input: {
           type: "object",
           properties: {
@@ -140,12 +143,61 @@ export default Plugin.define({
       })
 
       editor.add({
+        name: "paste",
+        description:
+          "Paste text into the running program as a human paste: wrapped in bracketed-paste markers iff the app enabled bracketed paste mode (see tui_snapshot modes), otherwise sent literally. Prefer this over tui_type for multi-line or large text.",
+        input: {
+          type: "object",
+          properties: { text: { type: "string", description: "Text to paste" } },
+          required: ["text"],
+          additionalProperties: false,
+        },
+        options: { namespace: "tui", codemode: true },
+        execute: async (input: any) => run(() => session.paste(input.text)),
+      })
+
+      editor.add({
+        name: "mouse",
+        description:
+          "Send an SGR mouse event at 0-based cell coordinates (same space as the tui_read cursor): action down|up|click|wheel-up|wheel-down, button left|middle|right (omit for wheel). Only apps with mouse tracking enabled (see tui_snapshot modes.mouseTracking) react to it.",
+        input: {
+          type: "object",
+          properties: {
+            x: { type: "integer", description: "0-based cell column" },
+            y: { type: "integer", description: "0-based cell row" },
+            button: { type: "string", description: "left | middle | right (default left)" },
+            action: { type: "string", description: "down | up | click | wheel-up | wheel-down (default click)" },
+          },
+          required: ["x", "y"],
+          additionalProperties: false,
+        },
+        options: { namespace: "tui", codemode: true },
+        execute: async (input: any) =>
+          run(() => session.mouse({ x: input.x, y: input.y, button: input.button, action: input.action })),
+      })
+
+      editor.add({
         name: "read",
         description:
-          "Read the rendered screen as text, including the cursor position ({x, y}). Screenshots show no cursor block — use this for cursor position. Also returns cols, rows, alive, and exitCode.",
+          "Read the rendered screen as text, including the cursor position ({x, y}), cols, rows, alive, and exitCode. By default text includes scrollback history (normal-buffer apps); set viewportOnly: true to read only the visible rows, exactly what a human sees.",
+        input: {
+          type: "object",
+          properties: {
+            viewportOnly: { type: "boolean", description: "If true, return only the visible viewport rows instead of all scrollback" },
+          },
+          additionalProperties: false,
+        },
+        options: { namespace: "tui", codemode: true },
+        execute: async (input: any) => run(() => session.read({ viewportOnly: input.viewportOnly ?? false })),
+      })
+
+      editor.add({
+        name: "snapshot",
+        description:
+          "Structured read of the visible window exactly as a human sees it: viewport-only text, cursor {x, y}, cols/rows, bufferType (normal|alternate), scrollbackLength, a change sequence number, and terminal modes (bracketedPaste, applicationCursorKeys, mouseTracking). This is the primary read for driving alternate-screen TUIs; use tui_read without viewportOnly when you need scrollback history.",
         input: { type: "object", properties: {}, additionalProperties: false },
         options: { namespace: "tui", codemode: true },
-        execute: async () => run(() => session.read()),
+        execute: async () => run(() => session.snapshot()),
       })
 
       editor.add({
@@ -179,7 +231,7 @@ export default Plugin.define({
       editor.add({
         name: "screenshot",
         description:
-          "Screenshot the rendered screen to a PNG via freeze (sequential ANSI rebuilt from the emulated buffer, fed on stdin). Layout/wrapping/truncation and colours are faithful, but no cursor block is drawn — use tui_read for cursor position. Freeze is optional equipment: if it is missing this returns an error saying how to install it (go install github.com/charmbracelet/freeze@latest); text reading works fully without it. Default path is under the OS temp dir (opencode-tui-driver/). Returns { png, bytes }.",
+          "Screenshot the visible screen (viewport only, not scrollback) to a PNG via freeze (sequential ANSI rebuilt from the emulated buffer, fed on stdin). Colours, layout and wrapping are faithful and the cursor cell is drawn inverse-video; freeze still uses its own font/theme, so for pixel-exact looks at your own terminal prefer the live viewer. Freeze is optional equipment: if it is missing this returns an error saying how to install it (go install github.com/charmbracelet/freeze@latest); text reading works fully without it. Default path is under the OS temp dir (opencode-tui-driver/). Returns { png, bytes }.",
         input: {
           type: "object",
           properties: {
@@ -201,6 +253,49 @@ export default Plugin.define({
             const r = await session.screenshotTo(out)
             return { ok: true, png: r.png, bytes: r.bytes }
           }),
+      })
+
+      editor.add({
+        name: "viewer",
+        description:
+          "Control the live human window: a loopback-only (127.0.0.1) browser page mirroring the exact session the agent is driving, rendered from the same buffer as tui_snapshot. action=start returns { url } to give the human so they can watch in real time (and click/type to take over, e.g. to answer a password prompt); action=status reports whether it is running and its url; action=stop shuts it down. The URL carries a random per-start token — share it only with the human. The grid is fixed at the session size: resize with tui_resize, not from the page.",
+        input: {
+          type: "object",
+          properties: {
+            action: { type: "string", description: "start | stop | status (default status)" },
+            port: { type: "integer", description: "Loopback port to bind (default: ephemeral; plugin option viewerPort also applies)" },
+          },
+          additionalProperties: false,
+        },
+        options: { namespace: "tui", codemode: true },
+        execute: async (input: any, context: any) => {
+          const action = input.action ?? "status"
+          if (action === "start" && !viewer) {
+            await ctx.permission.assert({
+              sessionID: context.sessionID,
+              agent: context.agent,
+              source: { type: "tool", messageID: context.messageID, id: context.id },
+              action: "tui.viewer",
+              resources: ["127.0.0.1"],
+            })
+          }
+          return run(async () => {
+            if (action === "start") {
+              if (viewer) return { ok: true, url: viewer.url, port: viewer.port, started: false }
+              viewer = createViewerServer(session)
+              const info = await viewer.listen(input.port ?? options.viewerPort ?? 0)
+              return { ok: true, url: info.url, port: info.port, started: true }
+            }
+            if (action === "stop") {
+              if (viewer) { await viewer.close(); viewer = null }
+              return { ok: true, stopped: true, running: false }
+            }
+            if (action === "status") {
+              return { ok: true, running: !!viewer, url: viewer?.url ?? null, port: viewer?.port ?? null }
+            }
+            throw new Error(`unknown viewer action: ${action}`)
+          })
+        },
       })
 
       editor.add({
@@ -238,6 +333,9 @@ export default Plugin.define({
     })
 
     return () => {
+      try {
+        viewer?.close().catch(() => {})
+      } catch {}
       try {
         session.dispose()
       } catch {}

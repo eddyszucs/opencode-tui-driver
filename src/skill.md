@@ -8,10 +8,14 @@ Use the `tui_*` tools to test, demo, inspect, or screenshot a real terminal UI (
 | --- | --- |
 | `tui_start` | Launch a real program under a PTY (`exe`, `args`, `cwd`, `envNames`, `cols`, `rows`). |
 | `tui_type` | Type literal text, exactly as given, with no Enter. |
-| `tui_key` | Send named/special keys (`["Enter"]`, `["Escape"]`, `["Ctrl+C"]`). |
-| `tui_read` | Read the rendered screen as text, plus cursor `{x, y}`. |
+| `tui_paste` | Paste text (bracketed-paste wrapped iff the app enabled it). Prefer for multi-line text. |
+| `tui_key` | Send named/special keys (`["Enter"]`, `["Escape"]`, `["Ctrl+C"]`, `["F5"]`, `["Ctrl+Up"]`). |
+| `tui_mouse` | SGR mouse event at 0-based cell coordinates (only apps with mouse tracking). |
+| `tui_read` | Read the rendered screen as text, plus cursor `{x, y}` (`viewportOnly` for visible rows only). |
+| `tui_snapshot` | Viewport exactly as a human sees it, plus cursor, buffer type, modes, change `seq`. Primary read. |
 | `tui_wait` | Wait for `stableMs`, `regex`, or `text`, with `timeoutMs`. |
-| `tui_screenshot` | Render the screen to a PNG via freeze. |
+| `tui_screenshot` | Render the visible screen to a PNG via freeze. |
+| `tui_viewer` | Start/stop/status the live browser window for the human (`start` returns a URL to share). |
 | `tui_resize` | Resize the PTY and emulator. |
 | `tui_status` | Is something running? Plus the current screen. |
 | `tui_stop` | Kill the running program. |
@@ -24,9 +28,9 @@ Use the `tui_*` tools to test, demo, inspect, or screenshot a real terminal UI (
 
 - A `stableMs` wait also resolves when the child exits. Check `alive` / `exitCode` afterwards.
 
-- **`tui_read` is the source of truth for text.** It returns the rendered screen including the cursor position `{x, y}`.
+- **`tui_snapshot` is the source of truth for the visible window.** It returns only the viewport (what a human sees right now) including cursor position `{x, y}`, buffer type and terminal modes. `tui_read` without `viewportOnly` includes scrollback history — use it when you need history, not for current state. Its `seq` increments on every rendered change.
 
-- Screenshots draw no cursor block, while colours, layout, wrapping, and truncation stay faithful.
+- Screenshots show the viewport with the cursor cell drawn inverse-video; colours, layout, wrapping, and truncation stay faithful (freeze uses its own font/theme, so treat the PNG as near-exact, not pixel-identical to the user's terminal).
 
 - **Always `tui_stop` when done**, even after a Ctrl+C quit or an error. Never leave a started program unattended.
 
@@ -43,7 +47,7 @@ Use the `tui_*` tools to test, demo, inspect, or screenshot a real terminal UI (
 1. `tui_status` — confirm nothing is already running.
 2. `tui_start` with `exe`, `args`, `cwd` (defaults: `cols: 120`, `rows: 40`). Note the `pid`.
 3. `tui_wait` with `stableMs: 2000`; raise `timeoutMs` (e.g. `30000`) for slow starts.
-4. `tui_read` + `tui_screenshot` — capture the opening screen.
+4. `tui_snapshot` + `tui_screenshot` — capture the opening screen. (Start `tui_viewer` now if a human should watch live.)
 5. `tui_type` a draft **without** Enter.
 6. `tui_wait` with `stableMs: 800`.
 7. `tui_read` + `tui_screenshot` — the composer shows the draft; the cursor position tells you where typing lands.
@@ -74,7 +78,7 @@ Use the `tui_*` tools to test, demo, inspect, or screenshot a real terminal UI (
 
 - A `wait` that resolves because the child exited reports `timedOut: true` — check `alive` / `exitCode` before assuming success.
 
-- Unknown-key errors name the offending key. Valid keys: `Enter`, `Escape`, `Tab`, `Backspace`, `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PgUp`, `PgDn`, `Delete`, `Ctrl+<letter>`, `Alt+<letter>`.
+- Unknown-key errors name the offending key. Valid keys: `Enter`, `Escape`, `Tab`, `Backspace`, `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `PgUp`, `PgDn`, `Delete`, `Insert`, `F1`–`F12`, chords `Ctrl+<letter>`, `Alt+<letter>`, `Shift+Tab`, and modified special keys such as `Ctrl+Up`, `Ctrl+Shift+Left`.
 
 - "already running" → call `tui_status`, then `tui_stop`, before starting another program.
 
@@ -88,7 +92,12 @@ Use the `tui_*` tools to test, demo, inspect, or screenshot a real terminal UI (
 
 - Missing freeze errors only `tui_screenshot` (install: `go install github.com/charmbracelet/freeze@latest`); all text tools keep working.
 
-- Colours and layout survive freeze, but the cursor is never drawn in a PNG — use `tui_read` for its position.
+- Colours and layout survive freeze; screenshots cover the viewport only and draw the cursor cell inverse. For exact cursor position use `tui_snapshot`.
+
+## Human viewer
+
+- On tasks a human is watching (or may want to intervene in, e.g. a login prompt), call `tui_viewer` with `action: "start"` right after `tui_start` and give the human the returned URL. The page mirrors the same session live; clicking it and typing takes over the PTY.
+- The grid size is owned by the agent (`tui_resize`); the viewer never refits. `tui_viewer` with `action: "stop"` ends it; plugin cleanup also closes it. Never share the URL anywhere except to the human — it carries the access token.
 
 ## Failure handling
 
